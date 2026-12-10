@@ -12,10 +12,12 @@ const validModes = ["fxp", "dfsp"];
 
 program
   .option("-m, --mode <mode>", "Mode: fxp or dfsp")
-  .option("-n, --name <name>", "Name of the connector project");
+  .option("-n, --name <name>", "Name of the connector project")
+  .option("-s, --source <pathOrUrl>", "Template source: a local checkout of this repo (uncommitted changes included) or a git URL. Defaults to the official GitHub repo")
+  .option("-b, --branch <branch>", "Branch to clone when --source is a git URL", "main");
 
 program.parse(process.argv);
-const { mode, name } = program.opts();
+const { mode, name, source, branch } = program.opts();
 
 if (!mode || !name) {
   console.error("Both --mode and --name options are required.");
@@ -33,6 +35,9 @@ if (fs.existsSync(destDir)) {
   process.exit(1);
 }
 
+// A local directory is used as-is (no clone); anything else is treated as a git URL.
+const localSource = source && fs.existsSync(source) && fs.statSync(source).isDirectory() ? path.resolve(source) : null;
+const repoUrl = source && !localSource ? source : GIT_REPO_URL;
 const tmpDir = path.join(os.tmpdir(), `core-connector-templates-${Date.now()}`);
 const examplePath = `examples/${mode}`;
 
@@ -58,10 +63,17 @@ function renderTemplateDir(src, dest, data) {
   const git = simpleGit();
 
   try {
-    console.log("Cloning template repository...");
-    await git.clone(GIT_REPO_URL, tmpDir, ["--branch", "main", "--single-branch"]);
+    let templateRoot;
+    if (localSource) {
+      console.log(`Using local template source ${localSource}`);
+      templateRoot = localSource;
+    } else {
+      console.log(`Cloning template repository ${repoUrl} (${branch})...`);
+      await git.clone(repoUrl, tmpDir, ["--branch", branch, "--single-branch"]);
+      templateRoot = tmpDir;
+    }
 
-    const templatePath = path.join(tmpDir, examplePath);
+    const templatePath = path.join(templateRoot, examplePath);
     if (!fs.existsSync(templatePath)) {
       throw new Error(`Template "${mode}" not found in repo.`);
     }
@@ -72,6 +84,7 @@ function renderTemplateDir(src, dest, data) {
     console.log(`✅ Connector project created at ${destDir}`);
   } catch (err) {
     console.error("❌ Error:", err.message);
+    process.exitCode = 1;
   } finally {
     try {
       fs.rmSync(tmpDir, { recursive: true, force: true });
