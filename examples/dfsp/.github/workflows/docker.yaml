@@ -7,6 +7,14 @@ on:
   pull_request:
     branches: [ "main" ]
 
+# The shared docker workflow needs these to scan and push images; without them GitHub
+# rejects the run at startup ("nested job 'build' is requesting packages: write ...").
+permissions:
+  contents: read
+  packages: write
+  security-events: write
+  pull-requests: write
+
 jobs:
   build:
     strategy:
@@ -25,5 +33,9 @@ jobs:
       image: ${{ matrix.image }}
       context: ${{ matrix.context }}
       owner: ${{ github.repository_owner }}
+      # The shared workflow's license scan clones a Mojaloop repo that has been removed
+      # ("the legacy make-based license-scanner has been removed"), so it fails on every run.
+      # Re-enable once infitx-org/actions moves to @mojaloop/license-scanner-tool.
+      license-scan: false
     secrets:
       REGISTRY_PASSWORD: ${{ secrets.GITHUB_TOKEN }}

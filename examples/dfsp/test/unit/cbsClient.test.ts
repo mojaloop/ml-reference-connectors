@@ -2,7 +2,7 @@ import { AxiosClientFactory, ICbsClient, IHTTPClient, logger, Party, TQuoteRespo
 import { MockCBSClient } from "../../src/CBSClient";
 import { dfspConfig } from "../../src/config";
 import { ConnectorError } from "../../src/errors";
-import { confirmSendMoneyDTO, quoteRequestDTO, reserveTransferDTO, transferNotificationDTO } from "../fixtures";
+import { quoteRequestDTO, reserveTransferDTO, transferNotificationDTO } from "../fixtures";
 
 const httpClient: IHTTPClient = AxiosClientFactory.createAxiosClientInstance();
 

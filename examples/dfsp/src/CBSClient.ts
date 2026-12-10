@@ -103,7 +103,7 @@ export class MockCBSClient<D> implements ICbsClient {
     async handleRefund(
         updateSendMoneyDeps: TCBSUpdateSendMoneyRequest,
         transferId: string,
-        transferRes: TtransferErrorResponse,
+        _transferRes: TtransferErrorResponse,
     ): Promise<void> {
         this.logger.info(`Processing refund for req ${updateSendMoneyDeps} and transferId ${transferId}`);
     }
