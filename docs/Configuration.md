@@ -81,6 +81,15 @@ const config = Convict<IConfigSchema>({
 
 Make sure to set the format and env attributes for each of the configuration objects in config because the process will look for those configured env variables and present them in the configured format.
 
+# Purpose code and amount type for outgoing payments
+
+Two optional settings in the connector's `cbs` configuration (`TCBSConfig`). Both are off by default, so a connector that does not set them behaves exactly as before.
+
+| Setting | Values | Effect |
+|---|---|---|
+| `ALWAYS_SEND_PURPOSE_CODE` | `true` / `false` (default `false`) | Sends `CdtTrfTxInf.Purp.Cd` (the `purposeCode` of the request, for example `P2P` or `P2M`) in both the quote and the transfer extensions, even when the payer has no date and place of birth. Without it, the code is only sent together with the payer's birth details. |
+| `SEND_MONEY_AMOUNT_TYPE` | `SEND` (default) / `RECEIVE` | Amount type of `POST /send-money`. With `RECEIVE` the payee receives the entered amount, and any fee is charged on top by the payer DFSP. `POST /merchant-payment` is always `RECEIVE`. Only for payments in one currency: `receiveCurrency` must be empty or equal to `sendCurrency`, otherwise the request is refused. |
+
 # Usage
 To use enviroment variables in any file in the project, you should import the config object from `config.ts`
 
