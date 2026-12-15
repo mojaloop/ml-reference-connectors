@@ -88,7 +88,7 @@ Two optional settings in the connector's `cbs` configuration (`TCBSConfig`). Bot
 | Setting | Values | Effect |
 |---|---|---|
 | `ALWAYS_SEND_PURPOSE_CODE` | `true` / `false` (default `false`) | Sends `CdtTrfTxInf.Purp.Cd` (the `purposeCode` of the request, for example `P2P` or `P2M`) in both the quote and the transfer extensions, even when the payer has no date and place of birth. Without it, the code is only sent together with the payer's birth details. |
-| `SEND_MONEY_AMOUNT_TYPE` | `SEND` (default) / `RECEIVE` | Amount type of `POST /send-money`. With `RECEIVE` the payee receives the entered amount, and any fee is charged on top by the payer DFSP. `POST /merchant-payment` is always `RECEIVE`. |
+| `SEND_MONEY_AMOUNT_TYPE` | `SEND` (default) / `RECEIVE` | Amount type of `POST /send-money`. With `RECEIVE` the payee receives the entered amount, and any fee is charged on top by the payer DFSP. `POST /merchant-payment` is always `RECEIVE`. Only for payments in one currency: `receiveCurrency` must be empty or equal to `sendCurrency`, otherwise the request is refused. |
 
 # Usage
 To use enviroment variables in any file in the project, you should import the config object from `config.ts`

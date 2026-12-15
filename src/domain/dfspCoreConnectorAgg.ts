@@ -247,8 +247,18 @@ export class DFSPCoreConnectorAggregate<D> implements IDFSPCoreConnectorAggregat
         this.logger.info(`Received send money request for payer with ID ${transfer.payer.payerId}`);
         // POST /send-money asks for "SEND"; a connector can set SEND_MONEY_AMOUNT_TYPE to "RECEIVE"
         // so the payee receives the entered amount and any fee is charged on top by the payer DFSP.
+        // That only holds when the amount is in one currency: the amount entered is in sendCurrency.
         const effectiveAmountType: 'SEND' | 'RECEIVE' =
             amountType === 'SEND' && this.cbsConfig.SEND_MONEY_AMOUNT_TYPE === 'RECEIVE' ? 'RECEIVE' : amountType;
+        if (
+            effectiveAmountType !== amountType &&
+            !!transfer.receiveCurrency &&
+            transfer.receiveCurrency !== transfer.sendCurrency
+        ) {
+            throw AggregateError.unsupportedCurrencyError(
+                'SEND_MONEY_AMOUNT_TYPE RECEIVE needs receiveCurrency to be empty or equal to sendCurrency.',
+            );
+        }
         if (this.cbsConfig.CURRENCY_MODE === 'single') {
             if (!!transfer.receiveCurrency && transfer.receiveCurrency !== transfer.sendCurrency) {
                 throw AggregateError.unsupportedCurrencyError('Receive Currency and Send Currency are different.');
@@ -603,7 +613,7 @@ export class DFSPCoreConnectorAggregate<D> implements IDFSPCoreConnectorAggregat
                 idSubValue: transfer.subId
             },
             amountType: amountType,
-            currency: amountType === 'SEND' ? transfer.sendCurrency : transfer.receiveCurrency,
+            currency: amountType === 'SEND' ? transfer.sendCurrency : transfer.receiveCurrency || transfer.sendCurrency,
             amount: 'sendAmount' in transfer ? transfer.sendAmount : transfer.receiveAmount,
             transactionType: transfer.transactionType,
             quoteRequestExtensions: this.getOutboundTransferExtensionList(transfer),

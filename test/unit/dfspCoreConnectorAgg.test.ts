@@ -230,9 +230,25 @@ describe("DFSP Core Connector Tests", () => {
             });
 
             test("SEND_MONEY_AMOUNT_TYPE RECEIVE: the payee receives the entered amount", async ()=>{
-                const sent = await sendAndCapture(sendMoneyReqDTO(), { SEND_MONEY_AMOUNT_TYPE: "RECEIVE" });
+                const req = sendMoneyReqDTO();
+                req.receiveCurrency = req.sendCurrency;
+                const sent = await sendAndCapture(req, { SEND_MONEY_AMOUNT_TYPE: "RECEIVE" });
                 expect(sent.amountType).toBe("RECEIVE");
-                expect(sent.currency).toBe(sendMoneyReqDTO().receiveCurrency);
+                expect(sent.currency).toBe(req.sendCurrency);
+            });
+
+            test("SEND_MONEY_AMOUNT_TYPE RECEIVE: an empty receive currency falls back to the send currency", async ()=>{
+                const req = sendMoneyReqDTO();
+                req.receiveCurrency = "" as typeof req.receiveCurrency;
+                const sent = await sendAndCapture(req, { SEND_MONEY_AMOUNT_TYPE: "RECEIVE" });
+                expect(sent.amountType).toBe("RECEIVE");
+                expect(sent.currency).toBe(req.sendCurrency);
+            });
+
+            test("SEND_MONEY_AMOUNT_TYPE RECEIVE: a different receive currency is refused, not sent as another amount", async ()=>{
+                await expect(
+                    sendAndCapture(sendMoneyReqDTO(), { SEND_MONEY_AMOUNT_TYPE: "RECEIVE" }),
+                ).rejects.toThrow();
             });
         });
 
