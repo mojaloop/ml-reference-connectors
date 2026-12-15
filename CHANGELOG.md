@@ -2,6 +2,18 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+## [3.7.0](https://github.com/mojaloop/ml-reference-connectors/compare/v3.6.3...v3.7.0) (2026-12-15)
+
+
+### Features
+
+* send the purpose code without birth details, and RECEIVE on send-money ([af53219](https://github.com/mojaloop/ml-reference-connectors/commit/af53219ae6c62964345aed568657ee60532d00dd))
+
+
+### Bug Fixes
+
+* RECEIVE on send-money only for a single currency ([ebcf7d8](https://github.com/mojaloop/ml-reference-connectors/commit/ebcf7d84e674ec1e1d1c8471a3aa86ac243179e9))
+
 ### [3.6.3](https://github.com/mojaloop/ml-reference-connectors/compare/v3.6.2...v3.6.3) (2025-12-29)
 
 ### [3.6.2](https://github.com/mojaloop/ml-reference-connectors/compare/v3.6.1...v3.6.2) (2025-12-29)
