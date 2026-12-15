@@ -162,6 +162,80 @@ describe("DFSP Core Connector Tests", () => {
             expect(sdkSpyUpdate).toHaveBeenCalled();
         });
 
+        describe("Purpose code and amount type on POST /send-money", ()=>{
+            const purposeEntry = { key: "CdtTrfTxInf.Purp.Cd", value: "P2P" };
+
+            // Sends one payment through the aggregate and returns what the connector asked the SDK to do.
+            const sendAndCapture = async (
+                req: ReturnType<typeof sendMoneyReqDTO>,
+                settings: { ALWAYS_SEND_PURPOSE_CODE?: boolean; SEND_MONEY_AMOUNT_TYPE?: "SEND" | "RECEIVE" },
+            ) => {
+                if(!coreConnector.sdkClient || !coreConnector.dfspCoreConnectorAggregate){
+                    throw Error("Core connector not initialised");
+                }
+                const cbsConfig = coreConnector.dfspCoreConnectorAggregate.cbsConfig;
+                const before = { ...cbsConfig };
+                Object.assign(cbsConfig, settings);
+                const initiate = jest.fn().mockResolvedValueOnce({
+                    ...sdkInitiateTransferResponseDto(MSISDN, "WAITING_FOR_QUOTE_ACCEPTANCE")
+                });
+                coreConnector.sdkClient.initiateTransfer = initiate;
+                coreConnector.sdkClient.updateTransfer = jest.fn().mockResolvedValueOnce({
+                    ...sdkInitiateTransferResponseDto(MSISDN, "WAITING_FOR_CONVERSION_ACCEPTANCE")
+                });
+                try {
+                    await coreConnector.dfspCoreConnectorAggregate.sendMoney(req, "SEND");
+                } finally {
+                    delete cbsConfig.ALWAYS_SEND_PURPOSE_CODE;
+                    delete cbsConfig.SEND_MONEY_AMOUNT_TYPE;
+                    Object.assign(cbsConfig, before);
+                }
+                return initiate.mock.calls[0][0];
+            };
+
+            const withoutBirthDetails = () => {
+                const req = sendMoneyReqDTO();
+                req.purposeCode = "P2P";
+                // A payer with no date and place of birth, as a wallet DFSP would send.
+                (req.payer as { DateAndPlaceOfBirth?: unknown }).DateAndPlaceOfBirth = undefined;
+                return req;
+            };
+
+            test("default: unchanged. SEND, and no extensions when there are no birth details", async ()=>{
+                const sent = await sendAndCapture(withoutBirthDetails(), {});
+                expect(sent.amountType).toBe("SEND");
+                expect(sent.quoteRequestExtensions).toBeUndefined();
+                expect(sent.transferRequestExtensions).toBeUndefined();
+            });
+
+            test("default: with birth details the purpose code is sent as before", async ()=>{
+                const req = sendMoneyReqDTO();
+                req.purposeCode = "P2P";
+                const sent = await sendAndCapture(req, {});
+                expect(sent.quoteRequestExtensions).toContainEqual(purposeEntry);
+                expect(sent.transferRequestExtensions).toContainEqual(purposeEntry);
+            });
+
+            test("ALWAYS_SEND_PURPOSE_CODE: the purpose code is the only extension, in quote and transfer", async ()=>{
+                const sent = await sendAndCapture(withoutBirthDetails(), { ALWAYS_SEND_PURPOSE_CODE: true });
+                expect(sent.quoteRequestExtensions).toEqual([purposeEntry]);
+                expect(sent.transferRequestExtensions).toEqual([purposeEntry]);
+            });
+
+            test("ALWAYS_SEND_PURPOSE_CODE: nothing is sent when the request has no purpose code", async ()=>{
+                const req = withoutBirthDetails();
+                req.purposeCode = "";
+                const sent = await sendAndCapture(req, { ALWAYS_SEND_PURPOSE_CODE: true });
+                expect(sent.quoteRequestExtensions).toBeUndefined();
+            });
+
+            test("SEND_MONEY_AMOUNT_TYPE RECEIVE: the payee receives the entered amount", async ()=>{
+                const sent = await sendAndCapture(sendMoneyReqDTO(), { SEND_MONEY_AMOUNT_TYPE: "RECEIVE" });
+                expect(sent.amountType).toBe("RECEIVE");
+                expect(sent.currency).toBe(sendMoneyReqDTO().receiveCurrency);
+            });
+        });
+
         test("Test Confirm Send Money", async ()=>{
             if(!coreConnector.sdkClient){
                 throw Error("SDK Client undefined in core connector");

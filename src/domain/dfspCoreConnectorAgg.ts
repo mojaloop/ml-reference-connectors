@@ -245,13 +245,17 @@ export class DFSPCoreConnectorAggregate<D> implements IDFSPCoreConnectorAggregat
     // Payer
     async sendMoney(transfer: TCbsSendMoneyRequest, amountType: 'SEND' | 'RECEIVE'): Promise<TCbsSendMoneyResponse> {
         this.logger.info(`Received send money request for payer with ID ${transfer.payer.payerId}`);
+        // POST /send-money asks for "SEND"; a connector can set SEND_MONEY_AMOUNT_TYPE to "RECEIVE"
+        // so the payee receives the entered amount and any fee is charged on top by the payer DFSP.
+        const effectiveAmountType: 'SEND' | 'RECEIVE' =
+            amountType === 'SEND' && this.cbsConfig.SEND_MONEY_AMOUNT_TYPE === 'RECEIVE' ? 'RECEIVE' : amountType;
         if (this.cbsConfig.CURRENCY_MODE === 'single') {
             if (!!transfer.receiveCurrency && transfer.receiveCurrency !== transfer.sendCurrency) {
                 throw AggregateError.unsupportedCurrencyError('Receive Currency and Send Currency are different.');
             }
         }
         const res = await this.sdkClient.initiateTransfer(
-            await this.getTSDKOutboundTransferRequest(transfer, amountType),
+            await this.getTSDKOutboundTransferRequest(transfer, effectiveAmountType),
         );
         this.logger.info(`Handling Send Money in ${this.cbsConfig.CURRENCY_MODE} Currency`);
         if (this.cbsConfig.CURRENCY_MODE === 'multiple' || !this.cbsConfig.CURRENCY_MODE) {
@@ -610,6 +614,10 @@ export class DFSPCoreConnectorAggregate<D> implements IDFSPCoreConnectorAggregat
     private getOutboundTransferExtensionList(
         sendMoneyRequestPayload: TCbsSendMoneyRequest | TCbsMerchantPaymentRequest,
     ): TPayerExtensionListEntry[] | undefined {
+        const purposeCode: TPayerExtensionListEntry = {
+            key: 'CdtTrfTxInf.Purp.Cd',
+            value: sendMoneyRequestPayload.purposeCode,
+        };
         if (sendMoneyRequestPayload.payer.DateAndPlaceOfBirth) {
             return [
                 {
@@ -634,11 +642,12 @@ export class DFSPCoreConnectorAggregate<D> implements IDFSPCoreConnectorAggregat
                     key: 'CdtTrfTxInf.Dbtr.Nm',
                     value: sendMoneyRequestPayload.payer.name,
                 },
-                {
-                    key: 'CdtTrfTxInf.Purp.Cd',
-                    value: sendMoneyRequestPayload.purposeCode,
-                },
+                purposeCode,
             ];
+        }
+        // No birth details: the purpose code is the only extension, and only when the connector asks for it.
+        if (this.cbsConfig.ALWAYS_SEND_PURPOSE_CODE && sendMoneyRequestPayload.purposeCode) {
+            return [purposeCode];
         }
     }
 

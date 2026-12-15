@@ -37,6 +37,16 @@ export type TCBSConfig<C> = {
     SUPPORTED_ID_TYPE: components['schemas']['PartyIdType'];
     config: C;
     CURRENCY_MODE?: "multiple" | "single";
+    /**
+     * Send the purpose code (CdtTrfTxInf.Purp.Cd, "P2P" or "P2M") in the quote and transfer
+     * extensions even when the payer supplies no date and place of birth. Default false.
+     */
+    ALWAYS_SEND_PURPOSE_CODE?: boolean;
+    /**
+     * Amount type for POST /send-money: "SEND" (default) or "RECEIVE", so the payee receives
+     * exactly the amount entered. POST /merchant-payment is always "RECEIVE".
+     */
+    SEND_MONEY_AMOUNT_TYPE?: "SEND" | "RECEIVE";
 };
 
 export type TCbsSendMoneyRequest = {
