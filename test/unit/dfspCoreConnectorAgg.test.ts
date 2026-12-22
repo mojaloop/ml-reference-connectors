@@ -26,8 +26,9 @@
 import { randomUUID } from "crypto";
 import { BasicError, coreConnectorServiceFactory, ICbsClient, IHTTPClient} from "../../src";
 import { AxiosClientFactory, logger } from "../../src/infra";
-import { confirmSendMoneyDTO, dfspConfig, getTransfersResponseDTO, postAccountsReqDTO, quoteRequestDTO, reserveTransferDTO, sdkInitiateTransferResponseDto, sendMoneyReqDTO, transferNotificationDTO } from "../fixtures";
+import { confirmSendMoneyDTO, merchantPaymentReqDTO, dfspConfig, getTransfersResponseDTO, postAccountsReqDTO, quoteRequestDTO, reserveTransferDTO, sdkInitiateTransferResponseDto, sendMoneyReqDTO, transferNotificationDTO } from "../fixtures";
 import { MockCBSClient } from "../mocks";
+import { DFSPCoreConnectorAggregate } from "../../src/domain";
 
 export type TBlueBankConfig = {
     BLUE_BANK_URL : string;
@@ -249,6 +250,280 @@ describe("DFSP Core Connector Tests", () => {
                 await expect(
                     sendAndCapture(sendMoneyReqDTO(), { SEND_MONEY_AMOUNT_TYPE: "RECEIVE" }),
                 ).rejects.toThrow();
+            });
+        });
+
+        describe("P2M fee model, declared fee and extensions", ()=>{
+            type Settings = { CURRENCY_MODE?: "single" | "multiple"; P2M_FEE_MODEL?: "on_top" | "deducted"; ALWAYS_SEND_PURPOSE_CODE?: boolean };
+            const FEE = "CdtTrfTxInf.RgltryRptg.Dtls.";
+
+            const run = async (
+                call: (agg: NonNullable<typeof coreConnector.dfspCoreConnectorAggregate>) => Promise<unknown>,
+                settings: Settings,
+            ) => {
+                if(!coreConnector.sdkClient || !coreConnector.dfspCoreConnectorAggregate){
+                    throw Error("Core connector not initialised");
+                }
+                const agg = coreConnector.dfspCoreConnectorAggregate;
+                const before = { ...agg.cbsConfig };
+                Object.assign(agg.cbsConfig, settings);
+                const initiate = jest.fn().mockResolvedValueOnce({
+                    ...sdkInitiateTransferResponseDto(MSISDN, "WAITING_FOR_QUOTE_ACCEPTANCE")
+                });
+                coreConnector.sdkClient.initiateTransfer = initiate;
+                coreConnector.sdkClient.updateTransfer = jest.fn().mockResolvedValueOnce({
+                    ...sdkInitiateTransferResponseDto(MSISDN, "WAITING_FOR_CONVERSION_ACCEPTANCE")
+                });
+                try {
+                    await call(agg);
+                } finally {
+                    delete agg.cbsConfig.P2M_FEE_MODEL;
+                    delete agg.cbsConfig.CURRENCY_MODE;
+                    delete agg.cbsConfig.ALWAYS_SEND_PURPOSE_CODE;
+                    Object.assign(agg.cbsConfig, before);
+                }
+                return initiate.mock.calls[0]?.[0];
+            };
+            const merchant = () => {
+                const req = merchantPaymentReqDTO();
+                req.receiveCurrency = req.sendCurrency;
+                return req;
+            };
+            const asSend = (r: ReturnType<typeof merchantPaymentReqDTO>) => r as unknown as ReturnType<typeof sendMoneyReqDTO>;
+
+            test("merchant payment default is unchanged: RECEIVE", async ()=>{
+                const req = merchant();
+                const sent = await run((a)=>a.sendMoney(asSend(req),"RECEIVE","merchant-payment"), { CURRENCY_MODE: "single" });
+                expect(sent.amountType).toBe("RECEIVE");
+                expect(sent.amount).toBe(req.receiveAmount);
+            });
+
+            test("merchant payment with on_top stays RECEIVE", async ()=>{
+                const sent = await run((a)=>a.sendMoney(asSend(merchant()),"RECEIVE","merchant-payment"), { CURRENCY_MODE: "single", P2M_FEE_MODEL: "on_top" });
+                expect(sent.amountType).toBe("RECEIVE");
+            });
+
+            test("merchant payment with deducted is a SEND of the entered price", async ()=>{
+                const req = merchant();
+                const sent = await run((a)=>a.sendMoney(asSend(req),"RECEIVE","merchant-payment"), { CURRENCY_MODE: "single", P2M_FEE_MODEL: "deducted" });
+                expect(sent.amountType).toBe("SEND");
+                expect(sent.amount).toBe(req.receiveAmount);
+                expect(sent.currency).toBe(req.sendCurrency);
+            });
+
+            test("deducted applies only to merchant payments, not to send-money", async ()=>{
+                const sent = await run((a)=>a.sendMoney(sendMoneyReqDTO(),"SEND"), { CURRENCY_MODE: "multiple", P2M_FEE_MODEL: "deducted" });
+                expect(sent.amountType).toBe("SEND");
+            });
+
+            test("deducted is refused outside single-currency mode", async ()=>{
+                await expect(
+                    run((a)=>a.sendMoney(asSend(merchant()),"RECEIVE","merchant-payment"), { CURRENCY_MODE: "multiple", P2M_FEE_MODEL: "deducted" }),
+                ).rejects.toThrow();
+            });
+
+            test("deducted is refused when the receive currency differs", async ()=>{
+                const req = merchantPaymentReqDTO(); // receive KES, send UGX
+                await expect(
+                    run((a)=>a.sendMoney(asSend(req),"RECEIVE","merchant-payment"), { CURRENCY_MODE: "single", P2M_FEE_MODEL: "deducted" }),
+                ).rejects.toThrow();
+            });
+
+            test("declaredFee: sent as extensions in quote and transfer, trailing zeros removed, purpose code added", async ()=>{
+                const req = sendMoneyReqDTO();
+                req.purposeCode = "P2P";
+                (req.payer as { DateAndPlaceOfBirth?: unknown }).DateAndPlaceOfBirth = undefined;
+                req.receiveCurrency = req.sendCurrency;
+                req.declaredFee = { amount: "1.50", currency: "GMD" };
+                const sent = await run((a)=>a.sendMoney(req,"SEND"), { CURRENCY_MODE: "single" });
+                const expected = [
+                    { key: "CdtTrfTxInf.Purp.Cd", value: "P2P" },
+                    { key: `${FEE}Tp`, value: "DFSP_FEE" },
+                    { key: `${FEE}Cd`, value: "P2P" },
+                    { key: `${FEE}Amt.ActiveOrHistoricCurrencyAndAmount`, value: "1.5" },
+                    { key: `${FEE}Amt.Ccy`, value: "GMD" },
+                ];
+                expect(sent.quoteRequestExtensions).toEqual(expected);
+                expect(sent.transferRequestExtensions).toEqual(expected);
+            });
+
+            test("declaredFee: a whole amount keeps its zeros (10 stays 10)", async ()=>{
+                const req = sendMoneyReqDTO();
+                req.purposeCode = "P2P";
+                req.declaredFee = { amount: "10", currency: "GMD" };
+                const sent = await run((a)=>a.sendMoney(req,"SEND"), {});
+                expect(sent.quoteRequestExtensions).toContainEqual({ key: `${FEE}Amt.ActiveOrHistoricCurrencyAndAmount`, value: "10" });
+            });
+
+            test("declaredFee: refused without a purpose code or with a bad amount", async ()=>{
+                const noPurpose = sendMoneyReqDTO();
+                noPurpose.purposeCode = "";
+                noPurpose.declaredFee = { amount: "1", currency: "GMD" };
+                await expect(run((a)=>a.sendMoney(noPurpose,"SEND"), {})).rejects.toThrow();
+                for (const amount of ["-1", "1e3", "1.5000", "abc", ""]) {
+                    const req = sendMoneyReqDTO();
+                    req.purposeCode = "P2P";
+                    req.declaredFee = { amount, currency: "GMD" };
+                    await expect(run((a)=>a.sendMoney(req,"SEND"), {})).rejects.toThrow();
+                }
+            });
+
+            test("extensionList: an allowed key is added after the connector's own entries", async ()=>{
+                const req = sendMoneyReqDTO();
+                req.purposeCode = "P2P";
+                req.extensionList = [{ key: "CdtTrfTxInf.InstrForCdtrAgt.InstrInf", value: "invoice 42" }];
+                const sent = await run((a)=>a.sendMoney(req,"SEND"), {});
+                expect(sent.quoteRequestExtensions).toContainEqual({ key: "CdtTrfTxInf.Purp.Cd", value: "P2P" });
+                expect(sent.quoteRequestExtensions[sent.quoteRequestExtensions.length - 1]).toEqual(req.extensionList[0]);
+            });
+
+            test("extensionList: a key the connector sets itself, or any other prefix, is refused", async ()=>{
+                for (const key of ["CdtTrfTxInf.Dbtr.Nm", "CdtTrfTxInf.Purp.Cd", "CdtTrfTxInf.Dbtr.Id.PrvtId.DtAndPlcOfBirth.BirthDt", "Other.Key"]) {
+                    const req = sendMoneyReqDTO();
+                    req.purposeCode = "P2P";
+                    req.extensionList = [{ key, value: "x" }];
+                    await expect(run((a)=>a.sendMoney(req,"SEND"), {})).rejects.toThrow();
+                }
+            });
+
+            test("extensionList: a repeated key, a key repeating the declared fee, too many entries, and long values are refused", async ()=>{
+                const mk = (list: { key: string; value: string }[], withFee = false) => {
+                    const req = sendMoneyReqDTO();
+                    req.purposeCode = "P2P";
+                    req.extensionList = list;
+                    if (withFee) req.declaredFee = { amount: "1", currency: "GMD" };
+                    return req;
+                };
+                const k = "CdtTrfTxInf.RgltryRptg.A";
+                await expect(run((a)=>a.sendMoney(mk([{ key: k, value: "1" }, { key: k, value: "2" }]),"SEND"), {})).rejects.toThrow();
+                await expect(run((a)=>a.sendMoney(mk([{ key: `${FEE}Tp`, value: "X" }], true),"SEND"), {})).rejects.toThrow();
+                const many = Array.from({ length: 21 }, (_, i) => ({ key: `CdtTrfTxInf.RgltryRptg.K${i}`, value: "v" }));
+                await expect(run((a)=>a.sendMoney(mk(many),"SEND"), {})).rejects.toThrow();
+                await expect(run((a)=>a.sendMoney(mk([{ key: k, value: "v".repeat(513) }]),"SEND"), {})).rejects.toThrow();
+            });
+
+            test("no new fields: the extensions are exactly what they were", async ()=>{
+                const req = sendMoneyReqDTO();
+                req.purposeCode = "P2P";
+                const sent = await run((a)=>a.sendMoney(req,"SEND"), {});
+                expect(sent.quoteRequestExtensions.map((e: { key: string })=>e.key)).not.toContain(`${FEE}Tp`);
+            });
+
+            describe("a merchant fee passes the default checks (no hook)", ()=>{
+                // Price 100, merchant fee 0.5, no commission. The merchant receives 99.5.
+                const quoted = (amountType: "SEND" | "RECEIVE", amount: string, receive: string) => {
+                    const t = reserveTransferDTO(amount);
+                    t.amountType = amountType;
+                    t.quote.transferAmount = "100";
+                    t.quote.payeeFspFeeAmount = "0.5";
+                    t.quote.payeeReceiveAmount = receive;
+                    t.quote.payeeFspCommissionAmount = "0";
+                    return t;
+                };
+                const payee = () => {
+                    if(!coreConnector.sdkClient || !coreConnector.cbsClient){
+                        throw Error("Core connector not initialised");
+                    }
+                    return new DFSPCoreConnectorAggregate(coreConnector.sdkClient, coreConnector.cbsClient, dfspConfig.cbs as never, logger);
+                };
+
+                test("payee side, SEND: price 100, fee 0.5, merchant receives 99.5 is accepted", async ()=>{
+                    await expect(payee().receiveAndReserveTransfer(quoted("SEND", "100", "99.5"))).resolves.toBeDefined();
+                });
+
+                test("payee side, RECEIVE: the same fee taken out of the receipt is refused", async ()=>{
+                    await expect(payee().receiveAndReserveTransfer(quoted("RECEIVE", "100", "99.5"))).rejects.toThrow();
+                });
+
+                test("payee side, RECEIVE (on_top): fee charged on top, merchant receives 100, is accepted", async ()=>{
+                    await expect(payee().receiveAndReserveTransfer(quoted("RECEIVE", "100.5", "100"))).resolves.toBeDefined();
+                });
+
+                test("payer side, single currency, deducted: a returned quote carrying the fee is passed on, not refused", async ()=>{
+                    if(!coreConnector.sdkClient || !coreConnector.dfspCoreConnectorAggregate){
+                        throw Error("Core connector not initialised");
+                    }
+                    const agg = coreConnector.dfspCoreConnectorAggregate;
+                    const res = sdkInitiateTransferResponseDto(MSISDN, "WAITING_FOR_QUOTE_ACCEPTANCE");
+                    const body = res.data.quoteResponse!.body;
+                    body.transferAmount.amount = "100";
+                    body.payeeFspFee = { currency: body.transferAmount.currency, amount: "0.5" };
+                    body.payeeReceiveAmount = { currency: body.transferAmount.currency, amount: "99.5" };
+                    res.data.amountType = "SEND";
+                    res.data.amount = "100";
+                    coreConnector.sdkClient.initiateTransfer = jest.fn().mockResolvedValueOnce(res);
+                    Object.assign(agg.cbsConfig, { CURRENCY_MODE: "single", P2M_FEE_MODEL: "deducted" });
+                    try {
+                        const out = await agg.sendMoney(asSend(merchant()),"RECEIVE","merchant-payment");
+                        expect(out.targetFees).toBe("0.5");
+                        expect(out.receiveAmount).toBe("99.5");
+                    } finally {
+                        delete agg.cbsConfig.CURRENCY_MODE;
+                        delete agg.cbsConfig.P2M_FEE_MODEL;
+                    }
+                });
+            });
+
+            describe("returnedQuote hook (payer side, multi-currency)", ()=>{
+                const payerSide = (hook: Parameters<typeof jest.fn>[0] | undefined, state: "WAITING_FOR_QUOTE_ACCEPTANCE" = "WAITING_FOR_QUOTE_ACCEPTANCE") => {
+                    if(!coreConnector.sdkClient || !coreConnector.cbsClient){
+                        throw Error("Core connector not initialised");
+                    }
+                    const agg = new DFSPCoreConnectorAggregate(
+                        coreConnector.sdkClient, coreConnector.cbsClient, { ...(dfspConfig.cbs as object), CURRENCY_MODE: "multiple" } as never, logger,
+                        hook ? { returnedQuote: hook as never } : {},
+                    );
+                    coreConnector.sdkClient.initiateTransfer = jest.fn().mockResolvedValueOnce(sdkInitiateTransferResponseDto(MSISDN, state));
+                    const update = jest.fn().mockResolvedValue(sdkInitiateTransferResponseDto(MSISDN, "WAITING_FOR_CONVERSION_ACCEPTANCE"));
+                    coreConnector.sdkClient.updateTransfer = update;
+                    return { agg, update };
+                };
+
+                test("the hook gets the quote and the default result, and its answer is final: a rejection declines the quote", async ()=>{
+                    const hook = jest.fn(() => ({ result: false, message: ["custom"] }));
+                    const { agg, update } = payerSide(hook);
+                    await expect(agg.sendMoney(sendMoneyReqDTO(),"RECEIVE")).rejects.toThrow();
+                    expect(hook).toHaveBeenCalledTimes(1);
+                    const [quote, defaultResult] = hook.mock.calls[0] as unknown as [{ transferId?: string }, { result: boolean; message: string[] }];
+                    expect(quote.transferId).toBeDefined();
+                    expect(typeof defaultResult.result).toBe("boolean");
+                    expect(update).toHaveBeenCalledWith({ acceptQuote: false }, expect.anything());
+                });
+
+                test("a hook can accept a quote the default refuses", async ()=>{
+                    const base = payerSide(undefined);
+                    // The default refuses this quote: the receive amount does not match the transfer amount.
+                    const refused = sdkInitiateTransferResponseDto(MSISDN, "WAITING_FOR_QUOTE_ACCEPTANCE");
+                    refused.data.quoteResponse!.body.payeeReceiveAmount!.amount = "1";
+                    coreConnector.sdkClient!.initiateTransfer = jest.fn().mockResolvedValue(refused);
+                    await expect(base.agg.sendMoney(sendMoneyReqDTO(),"RECEIVE")).rejects.toThrow();
+
+                    const hook = jest.fn((_q: unknown, d: { result: boolean; message: string[] }) => ({ result: true, message: d.message }));
+                    const { agg, update } = payerSide(hook);
+                    coreConnector.sdkClient!.initiateTransfer = jest.fn().mockResolvedValue(refused);
+                    await expect(agg.sendMoney(sendMoneyReqDTO(),"RECEIVE")).resolves.toBeDefined();
+                    expect(hook).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ result: false }));
+                    expect(update).toHaveBeenCalledWith({ acceptQuote: true }, expect.anything());
+                });
+
+                test("with no hook the default decides, as before", async ()=>{
+                    const { agg } = payerSide(undefined);
+                    await expect(agg.sendMoney(sendMoneyReqDTO(),"RECEIVE")).resolves.toBeDefined();
+                });
+            });
+
+            test("validation override: the default refuses an inconsistent quote, an inboundQuote hook can accept it", async ()=>{
+                if(!coreConnector.sdkClient || !coreConnector.cbsClient){
+                    throw Error("Core connector not initialised");
+                }
+                const bad = reserveTransferDTO("100");
+                bad.quote.payeeReceiveAmount = "1";
+                const withoutHook = new DFSPCoreConnectorAggregate(coreConnector.sdkClient, coreConnector.cbsClient, dfspConfig.cbs as never, logger);
+                await expect(withoutHook.receiveAndReserveTransfer(bad)).rejects.toThrow();
+                const hook = jest.fn((_t: unknown, d: { result: boolean; message: string[] }) => ({ result: true, message: d.message }));
+                const withHook = new DFSPCoreConnectorAggregate(coreConnector.sdkClient, coreConnector.cbsClient, dfspConfig.cbs as never, logger, { inboundQuote: hook });
+                await expect(withHook.receiveAndReserveTransfer(bad)).resolves.toBeDefined();
+                expect(hook).toHaveBeenCalledWith(bad, expect.objectContaining({ result: false }));
             });
         });
 

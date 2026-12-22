@@ -47,6 +47,26 @@ export type TCBSConfig<C> = {
      * exactly the amount entered. POST /merchant-payment is always "RECEIVE".
      */
     SEND_MONEY_AMOUNT_TYPE?: "SEND" | "RECEIVE";
+    /**
+     * Who bears the merchant's fee on POST /merchant-payment.
+     * "on_top" (default, unchanged): the payee receives the entered amount and the payer DFSP
+     *   charges the fee on top ("RECEIVE").
+     * "deducted": the payer pays the entered price and the fee is taken out of what the merchant
+     *   receives ("SEND"; payeeReceiveAmount = transferAmount - payeeFspFee). One currency only.
+     */
+    P2M_FEE_MODEL?: "on_top" | "deducted";
+};
+
+/** One extra entry for the quote and transfer extensionList of an outbound payment. */
+export type TRequestExtensionEntry = { key: string; value: string };
+
+/**
+ * The fee the payer's DFSP charges its customer, stated so the switch can show it with the
+ * transfer. Information only: it does not change any amount.
+ */
+export type TDeclaredFee = {
+    amount: string;
+    currency: components['schemas']['Currency'];
 };
 
 export type TCbsSendMoneyRequest = {
@@ -59,6 +79,10 @@ export type TCbsSendMoneyRequest = {
     receiveCurrency: components['schemas']['Currency'];
     purposeCode: string;
     transactionType: components['schemas']['transferTransactionType'];
+    /** Optional extra extensionList entries; see docs/Configuration.md for the allowed keys. */
+    extensionList?: TRequestExtensionEntry[];
+    /** Optional fee the payer's DFSP charges. Sent as an extension; needs purposeCode. */
+    declaredFee?: TDeclaredFee;
     payer: {
         name: string;
         payerId: string;
@@ -81,6 +105,10 @@ export type TCbsMerchantPaymentRequest = {
     receiveCurrency: components['schemas']['Currency'];
     purposeCode: string;
     transactionType: components['schemas']['transferTransactionType'];
+    /** Optional extra extensionList entries; see docs/Configuration.md for the allowed keys. */
+    extensionList?: TRequestExtensionEntry[];
+    /** Optional fee the payer's DFSP charges. Sent as an extension; needs purposeCode. */
+    declaredFee?: TDeclaredFee;
     payer: {
         name: string;
         payerId: string;

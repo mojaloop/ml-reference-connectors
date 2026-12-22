@@ -28,6 +28,7 @@ optionally within square brackets <email>.
 import { Server } from '@hapi/hapi';
 import { ICbsClient, IDFSPCoreConnectorAggregate, IHTTPClient, ILogger, IService } from '../domain';
 import { DFSPCoreConnectorAggregate } from '../domain';
+import type { TValidationOverrides } from '../domain/dfspCoreConnectorAgg';
 import { AxiosClientFactory } from '../infra/axiosHttpClient';
 import { SDKCoreConnectorRoutes } from './sdkCoreConnectorRoutes';
 import { logger } from '../infra';
@@ -56,6 +57,8 @@ export type TCoreConnectorServiceDeps<D, F> = {
     fxpClient?: IFXPClient;
     sdkApiSpec?: string;
     dfspApiSpec?: string;
+    /** Optional overrides for the amount checks; see TValidationOverrides. */
+    validationOverrides?: TValidationOverrides;
 };
 
 export const coreConnectorServiceFactory = <D, F>(deps: TCoreConnectorServiceDeps<D, F>) => {
@@ -67,6 +70,7 @@ export class CoreConnectorService<D, F> implements IService<D, F> {
     dfspServer: Server | undefined;
     config: IConnectorConfigSchema<D, F>;
     dfspCoreConnectorAggregate: IDFSPCoreConnectorAggregate<D> | undefined;
+    validationOverrides: TValidationOverrides | undefined;
     sdkServer: Server | undefined;
     fxpServer: Server | undefined;
     logger: ILogger | undefined;
@@ -91,6 +95,7 @@ export class CoreConnectorService<D, F> implements IService<D, F> {
         this.sdkClient = deps.sdkClient;
         this.sdkApiSpec = deps.sdkApiSpec;
         this.dfspApiSpec = deps.dfspApiSpec;
+        this.validationOverrides = deps.validationOverrides;
     }
 
     async start() {
@@ -145,6 +150,7 @@ export class CoreConnectorService<D, F> implements IService<D, F> {
                 cbsClient,
                 this.config.cbs,
                 logger,
+                this.validationOverrides ?? {},
             );
         }
 

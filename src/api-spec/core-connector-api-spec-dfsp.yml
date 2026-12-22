@@ -840,6 +840,39 @@ components:
         transactionType:
           type: string
           example: "TRANSFER"
+        extensionList:
+          type: array
+          description: >-
+            Optional extra extensionList entries added to the quote and transfer requests. Only keys starting
+            with CdtTrfTxInf.RgltryRptg. or CdtTrfTxInf.InstrForCdtrAgt. are accepted; a key may appear once.
+          maxItems: 20
+          items:
+            type: object
+            properties:
+              key:
+                type: string
+                maxLength: 128
+              value:
+                type: string
+                maxLength: 512
+            required:
+              - key
+              - value
+        declaredFee:
+          type: object
+          description: >-
+            Optional. The fee the payer's DFSP charges its customer, shown by the switch with the transfer.
+            Information only; it changes no amount. Needs purposeCode.
+          properties:
+            amount:
+              type: string
+              example: "1.5"
+            currency:
+              type: string
+              example: "GMD"
+          required:
+            - amount
+            - currency
         payer:
           type: object
           properties:
@@ -996,6 +1029,39 @@ components:
         transactionType:
           type: string
           example: "TRANSFER"
+        extensionList:
+          type: array
+          description: >-
+            Optional extra extensionList entries added to the quote and transfer requests. Only keys starting
+            with CdtTrfTxInf.RgltryRptg. or CdtTrfTxInf.InstrForCdtrAgt. are accepted; a key may appear once.
+          maxItems: 20
+          items:
+            type: object
+            properties:
+              key:
+                type: string
+                maxLength: 128
+              value:
+                type: string
+                maxLength: 512
+            required:
+              - key
+              - value
+        declaredFee:
+          type: object
+          description: >-
+            Optional. The fee the payer's DFSP charges its customer, shown by the switch with the transfer.
+            Information only; it changes no amount. Needs purposeCode.
+          properties:
+            amount:
+              type: string
+              example: "1.5"
+            currency:
+              type: string
+              example: "GMD"
+          required:
+            - amount
+            - currency
         payer:
           type: object
           properties:
