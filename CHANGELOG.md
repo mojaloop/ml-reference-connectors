@@ -2,6 +2,13 @@
 
 All notable changes to this project will be documented in this file. See [standard-version](https://github.com/conventional-changelog/standard-version) for commit guidelines.
 
+## [3.8.0](https://github.com/mojaloop/ml-reference-connectors/compare/v3.7.0...v3.8.0) (2026-12-22)
+
+
+### Features
+
+* P2M_FEE_MODEL, optional declaredFee and extensionList, validation overrides ([a4eee4d](https://github.com/mojaloop/ml-reference-connectors/commit/a4eee4d9fae45e95df7b718bab26755bcc01ffc8))
+
 ## [3.7.0](https://github.com/mojaloop/ml-reference-connectors/compare/v3.6.3...v3.7.0) (2026-12-15)
 
 
