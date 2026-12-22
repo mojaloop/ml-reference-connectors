@@ -464,6 +464,54 @@ describe("DFSP Core Connector Tests", () => {
                 });
             });
 
+            describe("returnedQuote hook (payer side, multi-currency)", ()=>{
+                const payerSide = (hook: Parameters<typeof jest.fn>[0] | undefined, state: "WAITING_FOR_QUOTE_ACCEPTANCE" = "WAITING_FOR_QUOTE_ACCEPTANCE") => {
+                    if(!coreConnector.sdkClient || !coreConnector.cbsClient){
+                        throw Error("Core connector not initialised");
+                    }
+                    const agg = new DFSPCoreConnectorAggregate(
+                        coreConnector.sdkClient, coreConnector.cbsClient, { ...(dfspConfig.cbs as object), CURRENCY_MODE: "multiple" } as never, logger,
+                        hook ? { returnedQuote: hook as never } : {},
+                    );
+                    coreConnector.sdkClient.initiateTransfer = jest.fn().mockResolvedValueOnce(sdkInitiateTransferResponseDto(MSISDN, state));
+                    const update = jest.fn().mockResolvedValue(sdkInitiateTransferResponseDto(MSISDN, "WAITING_FOR_CONVERSION_ACCEPTANCE"));
+                    coreConnector.sdkClient.updateTransfer = update;
+                    return { agg, update };
+                };
+
+                test("the hook gets the quote and the default result, and its answer is final: a rejection declines the quote", async ()=>{
+                    const hook = jest.fn(() => ({ result: false, message: ["custom"] }));
+                    const { agg, update } = payerSide(hook);
+                    await expect(agg.sendMoney(sendMoneyReqDTO(),"RECEIVE")).rejects.toThrow();
+                    expect(hook).toHaveBeenCalledTimes(1);
+                    const [quote, defaultResult] = hook.mock.calls[0] as unknown as [{ transferId?: string }, { result: boolean; message: string[] }];
+                    expect(quote.transferId).toBeDefined();
+                    expect(typeof defaultResult.result).toBe("boolean");
+                    expect(update).toHaveBeenCalledWith({ acceptQuote: false }, expect.anything());
+                });
+
+                test("a hook can accept a quote the default refuses", async ()=>{
+                    const base = payerSide(undefined);
+                    // The default refuses this quote: the receive amount does not match the transfer amount.
+                    const refused = sdkInitiateTransferResponseDto(MSISDN, "WAITING_FOR_QUOTE_ACCEPTANCE");
+                    refused.data.quoteResponse!.body.payeeReceiveAmount!.amount = "1";
+                    coreConnector.sdkClient!.initiateTransfer = jest.fn().mockResolvedValue(refused);
+                    await expect(base.agg.sendMoney(sendMoneyReqDTO(),"RECEIVE")).rejects.toThrow();
+
+                    const hook = jest.fn((_q: unknown, d: { result: boolean; message: string[] }) => ({ result: true, message: d.message }));
+                    const { agg, update } = payerSide(hook);
+                    coreConnector.sdkClient!.initiateTransfer = jest.fn().mockResolvedValue(refused);
+                    await expect(agg.sendMoney(sendMoneyReqDTO(),"RECEIVE")).resolves.toBeDefined();
+                    expect(hook).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ result: false }));
+                    expect(update).toHaveBeenCalledWith({ acceptQuote: true }, expect.anything());
+                });
+
+                test("with no hook the default decides, as before", async ()=>{
+                    const { agg } = payerSide(undefined);
+                    await expect(agg.sendMoney(sendMoneyReqDTO(),"RECEIVE")).resolves.toBeDefined();
+                });
+            });
+
             test("validation override: the default refuses an inconsistent quote, an inboundQuote hook can accept it", async ()=>{
                 if(!coreConnector.sdkClient || !coreConnector.cbsClient){
                     throw Error("Core connector not initialised");
