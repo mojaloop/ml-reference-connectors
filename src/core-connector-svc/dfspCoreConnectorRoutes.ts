@@ -94,7 +94,7 @@ export class DFSPCoreConnectorRoutes<D> extends BaseRoutes {
         const transfer = request.payload as TCbsSendMoneyRequest;
         this.logger.debug(`Transfer request ${transfer}`);
         try {
-            const result = await this.aggregate.sendMoney(transfer,"RECEIVE");
+            const result = await this.aggregate.sendMoney(transfer,"RECEIVE","merchant-payment");
             return this.handleResponse(result, h);
         } catch (error: unknown) {
             return this.handleError(error, h);

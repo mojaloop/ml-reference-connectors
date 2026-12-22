@@ -89,6 +89,24 @@ Two optional settings in the connector's `cbs` configuration (`TCBSConfig`). Bot
 |---|---|---|
 | `ALWAYS_SEND_PURPOSE_CODE` | `true` / `false` (default `false`) | Sends `CdtTrfTxInf.Purp.Cd` (the `purposeCode` of the request, for example `P2P` or `P2M`) in both the quote and the transfer extensions, even when the payer has no date and place of birth. Without it, the code is only sent together with the payer's birth details. |
 | `SEND_MONEY_AMOUNT_TYPE` | `SEND` (default) / `RECEIVE` | Amount type of `POST /send-money`. With `RECEIVE` the payee receives the entered amount, and any fee is charged on top by the payer DFSP. `POST /merchant-payment` is always `RECEIVE`. Only for payments in one currency: `receiveCurrency` must be empty or equal to `sendCurrency`, otherwise the request is refused. |
+| `P2M_FEE_MODEL` | `on_top` (default) / `deducted` | Who bears the merchant's fee on `POST /merchant-payment`. `on_top` is the existing behaviour: the payee receives the entered amount and the payer DFSP charges the fee on top. With `deducted` the payer pays the entered price (a `SEND` quote) and the fee is taken out of what the merchant receives: `payeeReceiveAmount = transferAmount - payeeFspFee`. `deducted` needs `CURRENCY_MODE=single`. The payee DFSP returns the fee in the quote response (`payeeFspFee`, `payeeReceiveAmount`), with amounts written without trailing zeros (`1.5`, not `1.50`). |
+
+## Optional request fields: `extensionList` and `declaredFee`
+
+`POST /send-money` and `POST /merchant-payment` accept two optional fields. Neither changes an amount.
+
+- `declaredFee { amount, currency }`: the fee the payer's DFSP charges its customer. It is sent as extensions
+  (`CdtTrfTxInf.RgltryRptg.Dtls.Tp` = `DFSP_FEE`, `.Cd` = the purpose code, `.Amt.ActiveOrHistoricCurrencyAndAmount`,
+  `.Amt.Ccy`) so the switch can show the fee with the transfer. It needs `purposeCode`.
+- `extensionList [{ key, value }]`: extra entries for the quote and transfer requests. Only keys starting with
+  `CdtTrfTxInf.RgltryRptg.` or `CdtTrfTxInf.InstrForCdtrAgt.` are accepted, at most 20 entries, and a key may appear once.
+  A key the connector sets itself (names, birth details, purpose code) is refused with a 400.
+
+## Overriding the amount checks
+
+`coreConnectorServiceFactory({ ..., validationOverrides })` takes optional `returnedQuote` (payer side) and
+`inboundQuote` (payee side) functions. Each receives the object being checked and the result of the default check, and
+returns the final `{ result, message }`. Unset hooks leave the default checks as they are.
 
 # Usage
 To use enviroment variables in any file in the project, you should import the config object from `config.ts`

@@ -30,6 +30,7 @@ import {
     ICbsClient,
     TCBSConfig,
     TCbsMerchantPaymentRequest,
+    TRequestExtensionEntry,
     TCbsSendMoneyRequest,
     TCbsSendMoneyResponse,
     TCBSUpdateSendMoneyRequest,
@@ -61,6 +62,25 @@ import {
 } from './SDKClient';
 import { isAxiosLikeError } from './utils';
 
+/**
+ * Optional overrides for the amount checks, for connectors whose scheme prices a payment in a way the
+ * default checks do not expect. Each hook receives what the default check concluded and returns the
+ * final answer, so it can accept a quote the default refuses or add a stricter test. A hook that is not
+ * set leaves the default check untouched.
+ */
+const PURPOSE_KEY = 'CdtTrfTxInf.Purp.Cd';
+const FEE_KEY_PREFIX = 'CdtTrfTxInf.RgltryRptg.Dtls.';
+const MAX_CALLER_EXTENSIONS = 20;
+/** Keys a request may add itself. Everything else under CdtTrfTxInf is set by the connector or refused. */
+const ALLOWED_EXTENSION_PREFIXES = ['CdtTrfTxInf.RgltryRptg.', 'CdtTrfTxInf.InstrForCdtrAgt.'];
+
+export type TValidationOverrides = {
+    /** Payer side: the quote the payee returned, checked before the payer accepts it. */
+    returnedQuote?: (quote: TSDKOutboundTransferResponse, defaultResult: TValidationResponse) => TValidationResponse;
+    /** Payee side: the quote carried by an inbound transfer, checked before funds are reserved. */
+    inboundQuote?: (transfer: TtransferRequest, defaultResult: TValidationResponse) => TValidationResponse;
+};
+
 export const aggregateFactory = <D>(
     cbsConfig: TCBSConfig<D>,
     cbsClient: ICbsClient,
@@ -80,6 +100,7 @@ export class DFSPCoreConnectorAggregate<D> implements IDFSPCoreConnectorAggregat
         readonly cbsClient: ICbsClient,
         readonly cbsConfig: TCBSConfig<D>,
         logger: ILogger,
+        private readonly validationOverrides: TValidationOverrides = {},
     ) {
         this.IdType = this.cbsConfig.SUPPORTED_ID_TYPE;
         this.logger = logger;
@@ -128,7 +149,9 @@ export class DFSPCoreConnectorAggregate<D> implements IDFSPCoreConnectorAggregat
         if (!this.checkPayeeTransfersExtensionLists(transfer)) {
             this.logger.warn('Some extensionLists are undefined; Checks Failed', transfer);
         }
-        const validateQuoteRes = this.validateQuote(transfer);
+        const validateQuoteRes = this.validationOverrides.inboundQuote
+            ? this.validationOverrides.inboundQuote(transfer, this.validateQuote(transfer))
+            : this.validateQuote(transfer);
         if (!validateQuoteRes.result) {
             throw AggregateError.invalidQuoteError(validateQuoteRes.message.toString());
         }
@@ -243,14 +266,35 @@ export class DFSPCoreConnectorAggregate<D> implements IDFSPCoreConnectorAggregat
     }
 
     // Payer
-    async sendMoney(transfer: TCbsSendMoneyRequest, amountType: 'SEND' | 'RECEIVE'): Promise<TCbsSendMoneyResponse> {
+    async sendMoney(
+        transfer: TCbsSendMoneyRequest,
+        amountType: 'SEND' | 'RECEIVE',
+        kind: 'send-money' | 'merchant-payment' = 'send-money',
+    ): Promise<TCbsSendMoneyResponse> {
         this.logger.info(`Received send money request for payer with ID ${transfer.payer.payerId}`);
         // POST /send-money asks for "SEND"; a connector can set SEND_MONEY_AMOUNT_TYPE to "RECEIVE"
         // so the payee receives the entered amount and any fee is charged on top by the payer DFSP.
         // That only holds when the amount is in one currency: the amount entered is in sendCurrency.
-        const effectiveAmountType: 'SEND' | 'RECEIVE' =
-            amountType === 'SEND' && this.cbsConfig.SEND_MONEY_AMOUNT_TYPE === 'RECEIVE' ? 'RECEIVE' : amountType;
+        // POST /merchant-payment is "RECEIVE" (fee on top) unless P2M_FEE_MODEL is "deducted": then the payer
+        // pays the entered price as a "SEND" and the merchant's fee comes out of what the merchant receives.
+        const deductedMerchantFee = kind === 'merchant-payment' && this.cbsConfig.P2M_FEE_MODEL === 'deducted';
+        if (deductedMerchantFee) {
+            if (this.cbsConfig.CURRENCY_MODE !== 'single') {
+                throw AggregateError.unsupportedCurrencyError('P2M_FEE_MODEL deducted needs CURRENCY_MODE single.');
+            }
+            if (!!transfer.receiveCurrency && transfer.receiveCurrency !== transfer.sendCurrency) {
+                throw AggregateError.unsupportedCurrencyError(
+                    'P2M_FEE_MODEL deducted needs receiveCurrency to be empty or equal to sendCurrency.',
+                );
+            }
+        }
+        const effectiveAmountType: 'SEND' | 'RECEIVE' = deductedMerchantFee
+            ? 'SEND'
+            : amountType === 'SEND' && this.cbsConfig.SEND_MONEY_AMOUNT_TYPE === 'RECEIVE'
+              ? 'RECEIVE'
+              : amountType;
         if (
+            !deductedMerchantFee &&
             effectiveAmountType !== amountType &&
             !!transfer.receiveCurrency &&
             transfer.receiveCurrency !== transfer.sendCurrency
@@ -329,7 +373,7 @@ export class DFSPCoreConnectorAggregate<D> implements IDFSPCoreConnectorAggregat
             },
             res.transferId,
         );
-        const validateQuoteRes = this.validateReturnedQuote(acceptRes.data);
+        const validateQuoteRes = this.checkReturnedQuote(acceptRes.data);
         if (!validateQuoteRes.result) {
             throw AggregateError.invalidReturnedQuoteError(validateQuoteRes.message.toString());
         }
@@ -351,7 +395,7 @@ export class DFSPCoreConnectorAggregate<D> implements IDFSPCoreConnectorAggregat
         if (!res.transferId) {
             throw AggregateError.transferIdNotDefinedError('Transfer Id not defined in transfer response', '4000', 500);
         }
-        const validateQuoteRes = this.validateReturnedQuote(res);
+        const validateQuoteRes = this.checkReturnedQuote(res);
         if (!validateQuoteRes.result) {
             acceptRes = await this.sdkClient.updateTransfer(
                 {
@@ -424,6 +468,13 @@ export class DFSPCoreConnectorAggregate<D> implements IDFSPCoreConnectorAggregat
             }
         }
         return { result, message };
+    }
+
+    private checkReturnedQuote(quote: TSDKOutboundTransferResponse): TValidationResponse {
+        const defaultResult = this.validateReturnedQuote(quote);
+        return this.validationOverrides.returnedQuote
+            ? this.validationOverrides.returnedQuote(quote, defaultResult)
+            : defaultResult;
     }
 
     private validateReturnedQuote(outboundTransferRes: TSDKOutboundTransferResponse): TValidationResponse {
@@ -622,6 +673,58 @@ export class DFSPCoreConnectorAggregate<D> implements IDFSPCoreConnectorAggregat
     }
 
     private getOutboundTransferExtensionList(
+        sendMoneyRequestPayload: TCbsSendMoneyRequest | TCbsMerchantPaymentRequest,
+    ): TPayerExtensionListEntry[] | undefined {
+        const base = this.getBaseExtensionList(sendMoneyRequestPayload);
+        const extra = this.getCallerExtensionEntries(sendMoneyRequestPayload, base ?? []);
+        if (extra.length === 0) return base;
+        return [...(base ?? []), ...extra];
+    }
+
+    /**
+     * Entries the caller adds: the fee the payer DFSP charges (`declaredFee`) and any extra `extensionList`.
+     * Only keys under an allowed prefix are accepted, a key may appear once, and the size is capped, so a
+     * request cannot overwrite a field the connector sets itself (names, birth details, purpose code).
+     */
+    private getCallerExtensionEntries(
+        payload: TCbsSendMoneyRequest | TCbsMerchantPaymentRequest,
+        existing: TPayerExtensionListEntry[],
+    ): TPayerExtensionListEntry[] {
+        const reject = (message: string): never => {
+            throw AggregateError.invalidExtensionListsError(message, '3100', 400);
+        };
+        const entries: TPayerExtensionListEntry[] = [];
+        const seen = new Set(existing.map((e) => e.key));
+        const add = (key: string, value: string) => {
+            if (seen.has(key)) reject(`extensionList key ${key} is set more than once`);
+            seen.add(key);
+            entries.push({ key, value });
+        };
+        const fee = payload.declaredFee;
+        if (fee) {
+            if (!payload.purposeCode) reject('declaredFee needs purposeCode');
+            if (!/^(0|[1-9][0-9]{0,17})(\.[0-9]{1,3})?$/.test(fee.amount)) reject('declaredFee.amount is not a valid amount');
+            const amount = fee.amount.includes('.') ? fee.amount.replace(/\.?0+$/, '') : fee.amount;
+            if (!seen.has(PURPOSE_KEY)) add(PURPOSE_KEY, payload.purposeCode);
+            add(`${FEE_KEY_PREFIX}Tp`, 'DFSP_FEE');
+            add(`${FEE_KEY_PREFIX}Cd`, payload.purposeCode);
+            add(`${FEE_KEY_PREFIX}Amt.ActiveOrHistoricCurrencyAndAmount`, amount);
+            add(`${FEE_KEY_PREFIX}Amt.Ccy`, fee.currency);
+        }
+        const extra: TRequestExtensionEntry[] = payload.extensionList ?? [];
+        if (extra.length > MAX_CALLER_EXTENSIONS) reject(`extensionList has more than ${MAX_CALLER_EXTENSIONS} entries`);
+        for (const { key, value } of extra) {
+            if (typeof key !== 'string' || typeof value !== 'string') reject('extensionList entries need a key and a value');
+            if (key.length > 128 || value.length > 512) reject('extensionList key or value is too long');
+            if (!ALLOWED_EXTENSION_PREFIXES.some((prefix) => key.startsWith(prefix))) {
+                reject(`extensionList key ${key} is not allowed`);
+            }
+            add(key, value);
+        }
+        return entries;
+    }
+
+    private getBaseExtensionList(
         sendMoneyRequestPayload: TCbsSendMoneyRequest | TCbsMerchantPaymentRequest,
     ): TPayerExtensionListEntry[] | undefined {
         const purposeCode: TPayerExtensionListEntry = {
